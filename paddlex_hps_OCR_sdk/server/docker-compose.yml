@@ -7,13 +7,13 @@ services:
     
     environment:
       - PADDLEX_HPS_DEVICE_TYPE=gpu
-      - PADDLEX_HPS_USE_HPIP=1
+        #- PADDLEX_HPS_USE_HPIP=1
     
     volumes:
       # 挂载当前目录
       - ./:/app
       # 持久化模型缓存目录，避免每次重启都下载模型
-      - paddlex_models:/root/.paddlex/official_models
+      - ~/.paddlex:/root/.paddlex
     
     working_dir: /app
     
