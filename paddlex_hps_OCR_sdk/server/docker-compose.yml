@@ -1,0 +1,46 @@
+version: '3.8'
+
+services:
+  paddleocr:
+    image: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlex/hps:paddlex3.3-gpu
+    container_name: paddleocr-server
+    
+    environment:
+      - PADDLEX_HPS_DEVICE_TYPE=gpu
+    
+    volumes:
+      # 挂载当前目录
+      - ./:/app
+      # 持久化模型缓存目录，避免每次重启都下载模型
+      - paddlex_models:/root/.paddlex/official_models
+    
+    working_dir: /app
+    
+    command: /bin/bash server.sh
+    
+    # GPU 配置
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    
+    # 使用主机网络
+    network_mode: host
+    
+    # 共享内存大小
+    shm_size: 50g
+    
+    # 使用 init 进程
+    init: true
+    
+    # 可选：自动重启策略（根据需要启用）
+    # restart: unless-stopped
+
+# 定义持久化卷
+volumes:
+  paddlex_models:
+    driver: local
+
