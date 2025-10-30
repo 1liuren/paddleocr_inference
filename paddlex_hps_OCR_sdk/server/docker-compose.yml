@@ -7,6 +7,7 @@ services:
     
     environment:
       - PADDLEX_HPS_DEVICE_TYPE=gpu
+      - PADDLEX_HPS_USE_HPIP=1
     
     volumes:
       # 挂载当前目录
