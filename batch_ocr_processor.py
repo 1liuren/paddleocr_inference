@@ -131,7 +131,7 @@ class OCRProcessor:
             
             # 获取旋转矩形的四个顶点
             box = cv2.boxPoints(rect)
-            box = np.int0(box)
+            box = box.astype(int)
             
             # 计算旋转矩形的最小外接矩形
             src_pts = box.astype("float32")
