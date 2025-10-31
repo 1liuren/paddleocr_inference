@@ -102,6 +102,53 @@ class OCRProcessor:
         except Exception as e:
             return {"error": f"OCR请求异常: {str(e)}"}
     
+    def extract_standard_rect(self, image: np.ndarray, x: float, y: float, width: float, height: float) -> Tuple[np.ndarray, bool]:
+        """
+        从图片中提取标准矩形区域（无旋转）
+        
+        Args:
+            image: 原始图片
+            x: 左上角x坐标
+            y: 左上角y坐标
+            width: 矩形宽度
+            height: 矩形高度
+            
+        Returns:
+            (裁剪后的图片, 是否成功)
+        """
+        try:
+            # 数据验证
+            if width <= 0 or height <= 0:
+                print(f"提取标准矩形失败: 矩形尺寸无效 width={width}, height={height}")
+                return None, False
+            
+            # 获取图片尺寸
+            h, w = image.shape[:2]
+            
+            # 转换为整数坐标
+            x1 = int(max(0, x))
+            y1 = int(max(0, y))
+            x2 = int(min(w, x + width))
+            y2 = int(min(h, y + height))
+            
+            # 验证坐标有效性
+            if x2 <= x1 or y2 <= y1:
+                print(f"提取标准矩形失败: 坐标无效 x1={x1}, y1={y1}, x2={x2}, y2={y2}")
+                return None, False
+            
+            # 裁剪图片
+            cropped = image[y1:y2, x1:x2]
+            
+            if cropped.size == 0:
+                print(f"提取标准矩形失败: 裁剪区域为空")
+                return None, False
+            
+            return cropped, True
+            
+        except Exception as e:
+            print(f"提取标准矩形失败: {str(e)}")
+            return None, False
+    
     def extract_rotated_rect(self, image: np.ndarray, center: Dict, size: Dict, angle: float) -> Tuple[np.ndarray, bool]:
         """
         从图片中提取旋转矩形区域
@@ -116,12 +163,26 @@ class OCRProcessor:
             (裁剪后的图片, 是否成功)
         """
         try:
+            # 数据验证
+            if not isinstance(center, dict) or 'x' not in center or 'y' not in center:
+                print(f"提取旋转矩形失败: center数据不完整 {center}")
+                return None, False
+            
+            if not isinstance(size, dict) or 'width' not in size or 'height' not in size:
+                print(f"提取旋转矩形失败: size数据不完整 {size}")
+                return None, False
+            
             # 获取图片尺寸
             h, w = image.shape[:2]
             
             # 中心点坐标
             cx, cy = center['x'], center['y']
             rect_w, rect_h = size['width'], size['height']
+            
+            # 验证数值有效性
+            if rect_w <= 0 or rect_h <= 0:
+                print(f"提取旋转矩形失败: 矩形尺寸无效 width={rect_w}, height={rect_h}")
+                return None, False
             
             # 转换角度为度数
             angle_deg = np.degrees(angle)
@@ -188,16 +249,47 @@ class OCRProcessor:
                 result["error"] = f"无法读取图片: {image_path}"
                 return result
             
-            # 提取旋转矩形区域
+            # 提取文本框区域（支持两种格式）
             shape_data = annotation.get("shape_data", {})
-            center = shape_data.get("center", {})
-            size = shape_data.get("size", {})
-            angle = shape_data.get("angle", 0)
+            if not shape_data:
+                result["error"] = "shape_data为空"
+                return result
             
-            cropped_img, success = self.extract_rotated_rect(image, center, size, angle)
+            # 判断是标准矩形还是旋转矩形
+            # 标准矩形: 包含 x, y, width, height (shape="rectangle")
+            # 旋转矩形: 包含 center, size, angle (shape="rectrotate")
+            shape_type = annotation.get("shape", "")
             
-            if not success or cropped_img is None:
-                result["error"] = "提取旋转矩形失败"
+            if "center" in shape_data and "size" in shape_data:
+                # 旋转矩形格式
+                center = shape_data.get("center", {})
+                size = shape_data.get("size", {})
+                angle = shape_data.get("angle", 0)
+                
+                if not center or not size:
+                    result["error"] = f"shape_data不完整: center={center}, size={size}"
+                    return result
+                
+                cropped_img, success = self.extract_rotated_rect(image, center, size, angle)
+                
+                if not success or cropped_img is None:
+                    result["error"] = f"提取旋转矩形失败 (unique_id={annotation.get('unique_id')})"
+                    return result
+                    
+            elif "x" in shape_data and "y" in shape_data and "width" in shape_data and "height" in shape_data:
+                # 标准矩形格式
+                x = shape_data.get("x", 0)
+                y = shape_data.get("y", 0)
+                width = shape_data.get("width", 0)
+                height = shape_data.get("height", 0)
+                
+                cropped_img, success = self.extract_standard_rect(image, x, y, width, height)
+                
+                if not success or cropped_img is None:
+                    result["error"] = f"提取标准矩形失败 (unique_id={annotation.get('unique_id')})"
+                    return result
+            else:
+                result["error"] = f"shape_data格式不支持: {list(shape_data.keys())}, shape={shape_type}"
                 return result
             
             # 将裁剪图片编码为字节
@@ -269,12 +361,12 @@ class OCRProcessor:
                 
                 # 获取所有2D标注
                 annotations = frame.get("data", {}).get("2D", [])
-                stats["total_annotations"] += len(annotations)
                 
                 # 处理每个标注
                 for idx, annotation in enumerate(annotations):
                     # 只处理文本框类型的标注
                     if annotation.get("label") == "文本框":
+                        stats["total_annotations"] += 1
                         result = self.process_single_annotation(image_path, annotation, idx)
                         stats["results"].append(result)
                         
