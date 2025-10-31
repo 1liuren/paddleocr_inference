@@ -22,7 +22,7 @@ import traceback
 class OCRProcessor:
     """OCR处理器"""
     
-    def __init__(self, server_url: str, image_root: str, json_root: str, output_root: str, max_workers: int = 4):
+    def __init__(self, server_url: str, image_root: str, json_root: str, output_root: str, max_workers: int = 4, lang: str = "ch"):
         """
         初始化OCR处理器
         
@@ -32,12 +32,14 @@ class OCRProcessor:
             json_root: JSON文件根目录
             output_root: 输出结果根目录
             max_workers: 最大线程数
+            lang: OCR识别语言，例如 "ch"(中文), "en"(英文), "ch_en"(中英文混合)
         """
         self.server_url = server_url
         self.image_root = Path(image_root)
         self.json_root = Path(json_root)
         self.output_root = Path(output_root)
         self.max_workers = max_workers
+        self.lang = lang
         
         # 创建输出目录
         self.output_root.mkdir(parents=True, exist_ok=True)
@@ -67,7 +69,8 @@ class OCRProcessor:
                             json.dumps({
                                 "file": image_base64,
                                 "fileType": 1,
-                                "visualize": False
+                                "visualize": False,
+                                "lang": self.lang
                             })
                         ]
                     }
@@ -157,7 +160,7 @@ class OCRProcessor:
             image: 原始图片
             center: 中心点坐标 {'x': float, 'y': float}
             size: 矩形大小 {'width': float, 'height': float}
-            angle: 旋转角度（弧度）
+            angle: 旋转角度（度数，不是弧度）
             
         Returns:
             (裁剪后的图片, 是否成功)
@@ -184,8 +187,8 @@ class OCRProcessor:
                 print(f"提取旋转矩形失败: 矩形尺寸无效 width={rect_w}, height={rect_h}")
                 return None, False
             
-            # 转换角度为度数
-            angle_deg = np.degrees(angle)
+            # JSON中的角度方向和OpenCV相反，需要取反
+            angle_deg = -angle
             
             # 构造旋转矩形
             rect = ((cx, cy), (rect_w, rect_h), angle_deg)
@@ -429,6 +432,8 @@ class OCRProcessor:
         # 查找所有JSON文件
         json_files = self.find_all_json_files()
         print(f"找到 {len(json_files)} 个JSON文件")
+        print(f"OCR识别语言: {self.lang}")
+        print(f"并发线程数: {self.max_workers}")
         
         if not json_files:
             print("未找到JSON文件！")
@@ -495,6 +500,8 @@ def main():
                         help="输出结果根目录")
     parser.add_argument("--max_workers", type=int, default=4,
                         help="最大并发线程数，默认为4")
+    parser.add_argument("--lang", type=str, default="ch",
+                        help='OCR识别语言，例如: "ch"(中文), "en"(英文), "ch_en"(中英文混合)，默认为"ch"')
     
     args = parser.parse_args()
     
@@ -504,7 +511,8 @@ def main():
         image_root=args.image_root,
         json_root=args.json_root,
         output_root=args.output_root,
-        max_workers=args.max_workers
+        max_workers=args.max_workers,
+        lang=args.lang
     )
     
     processor.process_all()
