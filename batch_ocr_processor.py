@@ -192,12 +192,25 @@ class OCRProcessor:
             
             # 获取旋转矩形的四个顶点
             box = cv2.boxPoints(rect)
-            box = box.astype(int)
             
-            # 计算旋转矩形的最小外接矩形
-            src_pts = box.astype("float32")
+            # 重要：需要对顶点进行排序，确保顺序为 [左上, 右上, 右下, 左下]
+            # boxPoints 返回的顺序不固定，需要根据坐标排序
+            box = np.array(sorted(box, key=lambda p: p[1]))  # 先按y排序
             
-            # 目标矩形的四个顶点（顺时针：左上、右上、右下、左下）
+            # 上面两个点：按x排序得到左上和右上
+            top_points = sorted(box[:2], key=lambda p: p[0])
+            # 下面两个点：按x排序得到左下和右下
+            bottom_points = sorted(box[2:], key=lambda p: p[0])
+            
+            # 重新组织为 [左上, 右上, 右下, 左下] 的顺序
+            src_pts = np.array([
+                top_points[0],      # 左上
+                top_points[1],      # 右上
+                bottom_points[1],   # 右下
+                bottom_points[0]    # 左下
+            ], dtype="float32")
+            
+            # 目标矩形的四个顶点（左上, 右上, 右下, 左下）
             dst_pts = np.array([
                 [0, 0],
                 [rect_w - 1, 0],
@@ -302,7 +315,19 @@ class OCRProcessor:
             if "error" in ocr_result:
                 result["error"] = ocr_result["error"]
             else:
-                result["ocr_result"] = ocr_result
+                # 只提取rec_texts信息
+                rec_texts = []
+                try:
+                    ocr_results = ocr_result.get('result', {}).get('ocrResults', [])
+                    if ocr_results:
+                        pruned_result = ocr_results[0].get('prunedResult', {})
+                        rec_texts = pruned_result.get('rec_texts', [])
+                except Exception:
+                    pass
+                
+                result["ocr_result"] = {
+                    "rec_texts": rec_texts
+                }
             
         except Exception as e:
             result["error"] = f"处理异常: {str(e)}\n{traceback.format_exc()}"
