@@ -1,0 +1,398 @@
+#!/usr/bin/env python
+"""
+批量OCR处理程序
+支持多线程并发处理带旋转角度的文本框
+"""
+
+import json
+import base64
+import requests
+import time
+import os
+import cv2
+import numpy as np
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, List, Tuple
+import argparse
+from tqdm import tqdm
+import traceback
+
+
+class OCRProcessor:
+    """OCR处理器"""
+    
+    def __init__(self, server_url: str, image_root: str, json_root: str, output_root: str, max_workers: int = 4):
+        """
+        初始化OCR处理器
+        
+        Args:
+            server_url: OCR服务器地址
+            image_root: 图片根目录
+            json_root: JSON文件根目录
+            output_root: 输出结果根目录
+            max_workers: 最大线程数
+        """
+        self.server_url = server_url
+        self.image_root = Path(image_root)
+        self.json_root = Path(json_root)
+        self.output_root = Path(output_root)
+        self.max_workers = max_workers
+        
+        # 创建输出目录
+        self.output_root.mkdir(parents=True, exist_ok=True)
+        
+    def ocr_with_image_bytes(self, image_bytes: bytes) -> Dict:
+        """
+        使用图片字节数据进行OCR
+        
+        Args:
+            image_bytes: 图片字节数据
+            
+        Returns:
+            OCR结果字典
+        """
+        try:
+            # 编码图片
+            image_base64 = base64.b64encode(image_bytes).decode("ascii")
+            
+            # 构造请求体
+            request_body = {
+                "inputs": [
+                    {
+                        "name": "input",
+                        "shape": [1, 1],
+                        "datatype": "BYTES",
+                        "data": [
+                            json.dumps({
+                                "file": image_base64,
+                                "fileType": 1,
+                                "visualize": False
+                            })
+                        ]
+                    }
+                ],
+                "outputs": [
+                    {
+                        "name": "output"
+                    }
+                ]
+            }
+            
+            # 发送请求
+            response = requests.post(
+                f"{self.server_url}/v2/models/ocr/infer",
+                headers={"Content-Type": "application/json"},
+                json=request_body,
+                timeout=30
+            )
+            
+            # 解析响应
+            if response.status_code == 200:
+                result = response.json()
+                output_data = json.loads(result["outputs"][0]["data"][0])
+                
+                if output_data['errorCode'] == 0:
+                    return output_data
+                else:
+                    return {"error": output_data['errorMsg']}
+            else:
+                return {"error": f"HTTP错误: {response.status_code}"}
+                
+        except Exception as e:
+            return {"error": f"OCR请求异常: {str(e)}"}
+    
+    def extract_rotated_rect(self, image: np.ndarray, center: Dict, size: Dict, angle: float) -> Tuple[np.ndarray, bool]:
+        """
+        从图片中提取旋转矩形区域
+        
+        Args:
+            image: 原始图片
+            center: 中心点坐标 {'x': float, 'y': float}
+            size: 矩形大小 {'width': float, 'height': float}
+            angle: 旋转角度（弧度）
+            
+        Returns:
+            (裁剪后的图片, 是否成功)
+        """
+        try:
+            # 获取图片尺寸
+            h, w = image.shape[:2]
+            
+            # 中心点坐标
+            cx, cy = center['x'], center['y']
+            rect_w, rect_h = size['width'], size['height']
+            
+            # 转换角度为度数
+            angle_deg = np.degrees(angle)
+            
+            # 构造旋转矩形
+            rect = ((cx, cy), (rect_w, rect_h), angle_deg)
+            
+            # 获取旋转矩形的四个顶点
+            box = cv2.boxPoints(rect)
+            box = np.int0(box)
+            
+            # 计算旋转矩形的最小外接矩形
+            src_pts = box.astype("float32")
+            
+            # 目标矩形的四个顶点（顺时针：左上、右上、右下、左下）
+            dst_pts = np.array([
+                [0, 0],
+                [rect_w - 1, 0],
+                [rect_w - 1, rect_h - 1],
+                [0, rect_h - 1]
+            ], dtype="float32")
+            
+            # 获取透视变换矩阵
+            M = cv2.getPerspectiveTransform(src_pts, dst_pts)
+            
+            # 应用透视变换
+            warped = cv2.warpPerspective(image, M, (int(rect_w), int(rect_h)))
+            
+            return warped, True
+            
+        except Exception as e:
+            print(f"提取旋转矩形失败: {str(e)}")
+            return None, False
+    
+    def process_single_annotation(self, image_path: Path, annotation: Dict, anno_idx: int) -> Dict:
+        """
+        处理单个标注框
+        
+        Args:
+            image_path: 图片路径
+            annotation: 标注信息
+            anno_idx: 标注索引
+            
+        Returns:
+            处理结果
+        """
+        result = {
+            "annotation_index": anno_idx,
+            "unique_id": annotation.get("unique_id", ""),
+            "track_id": annotation.get("track_id", ""),
+            "ground_truth": annotation.get("attrs", {}).get("文本框", []),
+            "ocr_result": None,
+            "error": None
+        }
+        
+        try:
+            # 读取图片
+            if not image_path.exists():
+                result["error"] = f"图片不存在: {image_path}"
+                return result
+            
+            image = cv2.imread(str(image_path))
+            if image is None:
+                result["error"] = f"无法读取图片: {image_path}"
+                return result
+            
+            # 提取旋转矩形区域
+            shape_data = annotation.get("shape_data", {})
+            center = shape_data.get("center", {})
+            size = shape_data.get("size", {})
+            angle = shape_data.get("angle", 0)
+            
+            cropped_img, success = self.extract_rotated_rect(image, center, size, angle)
+            
+            if not success or cropped_img is None:
+                result["error"] = "提取旋转矩形失败"
+                return result
+            
+            # 将裁剪图片编码为字节
+            _, img_encoded = cv2.imencode('.jpg', cropped_img)
+            img_bytes = img_encoded.tobytes()
+            
+            # 调用OCR
+            ocr_result = self.ocr_with_image_bytes(img_bytes)
+            
+            if "error" in ocr_result:
+                result["error"] = ocr_result["error"]
+            else:
+                result["ocr_result"] = ocr_result
+            
+        except Exception as e:
+            result["error"] = f"处理异常: {str(e)}\n{traceback.format_exc()}"
+        
+        return result
+    
+    def process_single_json(self, json_path: Path) -> Dict:
+        """
+        处理单个JSON文件
+        
+        Args:
+            json_path: JSON文件路径
+            
+        Returns:
+            处理结果统计
+        """
+        stats = {
+            "json_path": str(json_path),
+            "total_annotations": 0,
+            "success": 0,
+            "failed": 0,
+            "results": []
+        }
+        
+        try:
+            # 读取JSON文件
+            with open(json_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            
+            # 获取相对路径（用于保存结果）
+            rel_path = json_path.relative_to(self.json_root)
+            output_path = self.output_root / rel_path
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            
+            # 处理每个frame
+            for frame in data.get("frames", []):
+                frame_name = frame.get("frame_name", "")
+                
+                # 提取图片相对路径（去掉前缀 "cvapi/annotation/"）
+                if "/" in frame_name:
+                    parts = frame_name.split("/")
+                    # 找到数字开头的部分（如 "2987"）
+                    img_rel_path = None
+                    for i, part in enumerate(parts):
+                        if part.isdigit():
+                            img_rel_path = "/".join(parts[i:])
+                            break
+                    
+                    if img_rel_path is None:
+                        img_rel_path = frame_name
+                else:
+                    img_rel_path = frame_name
+                
+                # 构造完整图片路径
+                image_path = self.image_root / img_rel_path
+                
+                # 获取所有2D标注
+                annotations = frame.get("data", {}).get("2D", [])
+                stats["total_annotations"] += len(annotations)
+                
+                # 处理每个标注
+                for idx, annotation in enumerate(annotations):
+                    # 只处理文本框类型的标注
+                    if annotation.get("label") == "文本框":
+                        result = self.process_single_annotation(image_path, annotation, idx)
+                        stats["results"].append(result)
+                        
+                        if result["error"] is None:
+                            stats["success"] += 1
+                        else:
+                            stats["failed"] += 1
+            
+            # 保存结果
+            with open(output_path, 'w', encoding='utf-8') as f:
+                json.dump(stats, f, ensure_ascii=False, indent=2)
+            
+            print(f"✓ 完成: {json_path.name} - 成功:{stats['success']}, 失败:{stats['failed']}")
+            
+        except Exception as e:
+            stats["error"] = f"处理JSON文件异常: {str(e)}\n{traceback.format_exc()}"
+            print(f"✗ 失败: {json_path.name} - {str(e)}")
+        
+        return stats
+    
+    def find_all_json_files(self) -> List[Path]:
+        """
+        查找所有JSON文件
+        
+        Returns:
+            JSON文件路径列表
+        """
+        json_files = []
+        for json_path in self.json_root.rglob("*.json"):
+            json_files.append(json_path)
+        return sorted(json_files)
+    
+    def process_all(self):
+        """批量处理所有JSON文件"""
+        # 查找所有JSON文件
+        json_files = self.find_all_json_files()
+        print(f"找到 {len(json_files)} 个JSON文件")
+        
+        if not json_files:
+            print("未找到JSON文件！")
+            return
+        
+        # 使用线程池并发处理
+        total_stats = {
+            "total_files": len(json_files),
+            "processed_files": 0,
+            "total_annotations": 0,
+            "total_success": 0,
+            "total_failed": 0
+        }
+        
+        start_time = time.time()
+        
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            # 提交所有任务
+            future_to_json = {
+                executor.submit(self.process_single_json, json_path): json_path
+                for json_path in json_files
+            }
+            
+            # 使用tqdm显示进度
+            with tqdm(total=len(json_files), desc="处理进度") as pbar:
+                for future in as_completed(future_to_json):
+                    json_path = future_to_json[future]
+                    try:
+                        stats = future.result()
+                        total_stats["processed_files"] += 1
+                        total_stats["total_annotations"] += stats["total_annotations"]
+                        total_stats["total_success"] += stats["success"]
+                        total_stats["total_failed"] += stats["failed"]
+                    except Exception as e:
+                        print(f"处理 {json_path} 时发生异常: {str(e)}")
+                    finally:
+                        pbar.update(1)
+        
+        elapsed_time = time.time() - start_time
+        
+        # 打印总结
+        print("\n" + "="*60)
+        print("批量处理完成！")
+        print("="*60)
+        print(f"总文件数: {total_stats['total_files']}")
+        print(f"处理文件数: {total_stats['processed_files']}")
+        print(f"总标注数: {total_stats['total_annotations']}")
+        print(f"成功: {total_stats['total_success']}")
+        print(f"失败: {total_stats['total_failed']}")
+        print(f"总耗时: {elapsed_time:.2f}秒")
+        print(f"平均每个文件: {elapsed_time/total_stats['processed_files']:.2f}秒")
+        print("="*60)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="批量OCR处理程序")
+    parser.add_argument("--server_url", type=str, required=True,
+                        help="OCR服务器地址，例如: http://10.10.50.55:8000")
+    parser.add_argument("--image_root", type=str, required=True,
+                        help="图片根目录，包含如 2987/高端出境场景采集第1批_20240103/img/ 等子目录")
+    parser.add_argument("--json_root", type=str, required=True,
+                        help="JSON文件根目录，例如: 24593文件中文结果")
+    parser.add_argument("--output_root", type=str, required=True,
+                        help="输出结果根目录")
+    parser.add_argument("--max_workers", type=int, default=4,
+                        help="最大并发线程数，默认为4")
+    
+    args = parser.parse_args()
+    
+    # 创建处理器并运行
+    processor = OCRProcessor(
+        server_url=args.server_url,
+        image_root=args.image_root,
+        json_root=args.json_root,
+        output_root=args.output_root,
+        max_workers=args.max_workers
+    )
+    
+    processor.process_all()
+
+
+if __name__ == "__main__":
+    main()
+
