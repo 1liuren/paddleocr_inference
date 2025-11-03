@@ -248,6 +248,9 @@ class OCRProcessor:
             "annotation_index": anno_idx,
             "unique_id": annotation.get("unique_id", ""),
             "track_id": annotation.get("track_id", ""),
+            "image_path": str(image_path),  # 添加图片路径
+            "box_type": None,  # 框类型: "rotated" 或 "standard"
+            "box_info": None,  # 框的详细信息
             "ground_truth": annotation.get("attrs", {}).get("文本框", []),
             "ocr_result": None,
             "error": None
@@ -293,6 +296,14 @@ class OCRProcessor:
                     result["error"] = f"shape_data不完整: center={center}, size={size}"
                     return result
                 
+                # 保存框类型和信息
+                result["box_type"] = "rotated"
+                result["box_info"] = {
+                    "center": {"x": center.get("x"), "y": center.get("y")},
+                    "size": {"width": size.get("width"), "height": size.get("height")},
+                    "angle": angle  # 角度（度数）
+                }
+                
                 cropped_img, success = self.extract_rotated_rect(image, center, size, angle)
                 
                 if not success or cropped_img is None:
@@ -305,6 +316,15 @@ class OCRProcessor:
                 y = shape_data.get("y", 0)
                 width = shape_data.get("width", 0)
                 height = shape_data.get("height", 0)
+                
+                # 保存框类型和信息
+                result["box_type"] = "standard"
+                result["box_info"] = {
+                    "x": x,  # 左上角x坐标
+                    "y": y,  # 左上角y坐标
+                    "width": width,
+                    "height": height
+                }
                 
                 cropped_img, success = self.extract_standard_rect(image, x, y, width, height)
                 
@@ -403,6 +423,10 @@ class OCRProcessor:
                     if annotation.get("label") == "文本框":
                         stats["total_annotations"] += 1
                         result = self.process_single_annotation(image_path, annotation, idx)
+                        
+                        # 添加原始frame_name信息
+                        result["frame_name"] = frame_name
+                        
                         stats["results"].append(result)
                         
                         if result["error"] is None:
