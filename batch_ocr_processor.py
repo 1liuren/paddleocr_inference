@@ -69,8 +69,7 @@ class OCRProcessor:
                             json.dumps({
                                 "file": image_base64,
                                 "fileType": 1,
-                                "visualize": False,
-                                "lang": self.lang
+                                "visualize": False
                             })
                         ]
                     }
@@ -255,14 +254,22 @@ class OCRProcessor:
         }
         
         try:
-            # 读取图片
+            # 读取图片（支持中文路径）
             if not image_path.exists():
                 result["error"] = f"图片不存在: {image_path}"
                 return result
             
-            image = cv2.imread(str(image_path))
+            # 使用cv2.imdecode支持中文路径
+            try:
+                with open(image_path, 'rb') as f:
+                    image_data = f.read()
+                image = cv2.imdecode(np.frombuffer(image_data, np.uint8), cv2.IMREAD_COLOR)
+            except Exception as e:
+                result["error"] = f"读取图片失败: {image_path}, 错误: {str(e)}"
+                return result
+            
             if image is None:
-                result["error"] = f"无法读取图片: {image_path}"
+                result["error"] = f"无法解码图片: {image_path}"
                 return result
             
             # 提取文本框区域（支持两种格式）
