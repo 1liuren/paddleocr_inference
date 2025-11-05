@@ -186,12 +186,14 @@ class MinerUOCRProcessor:
             image: 原始图片
             center: 中心点坐标 {'x': float, 'y': float}
             size: 矩形大小 {'width': float, 'height': float}
-            angle: 旋转角度（度数，不是弧度）
+            angle: 旋转角度（弧度制）
             
         Returns:
             (裁剪后的图片, 是否成功)
         """
         try:
+            import math
+            
             # 数据验证
             if not isinstance(center, dict) or 'x' not in center or 'y' not in center:
                 logger.warning(f"提取旋转矩形失败: center数据不完整 {center}")
@@ -200,9 +202,6 @@ class MinerUOCRProcessor:
             if not isinstance(size, dict) or 'width' not in size or 'height' not in size:
                 logger.warning(f"提取旋转矩形失败: size数据不完整 {size}")
                 return None, False
-            
-            # 获取图片尺寸
-            h, w = image.shape[:2]
             
             # 中心点坐标
             cx, cy = center['x'], center['y']
@@ -213,37 +212,64 @@ class MinerUOCRProcessor:
                 logger.warning(f"提取旋转矩形失败: 矩形尺寸无效 width={rect_w}, height={rect_h}")
                 return None, False
             
-            angle_deg = np.degrees(angle)
-    
-             # 归一化角度到 -180 到 180 范围
-            angle_deg = angle_deg % 360
-            if angle_deg > 180:
-                angle_deg -= 360
+            # 步骤1: 计算旋转矩形的四个顶点
+            # 注意：angle 是弧度制
+            cos_a = math.cos(angle)
+            sin_a = math.sin(angle)
             
-            # 构造旋转矩形
-            rect = ((cx, cy), (rect_w, rect_h), angle_deg)
+            # 定义矩形四个角相对于中心的位置（未旋转时）
+            pt_tl = np.array([-rect_w/2, -rect_h/2])  # 左上角
+            pt_tr = np.array([rect_w/2, -rect_h/2])   # 右上角
+            pt_br = np.array([rect_w/2, rect_h/2])    # 右下角
+            pt_bl = np.array([-rect_w/2, rect_h/2])   # 左下角
             
-            # 获取旋转矩形的四个顶点
-            box = cv2.boxPoints(rect)
+            # 旋转矩阵
+            rot_matrix = np.array([
+                [cos_a, -sin_a],
+                [sin_a, cos_a]
+            ])
             
-            # 重要：需要对顶点进行排序，确保顺序为 [左上, 右上, 右下, 左下]
-            # boxPoints 返回的顺序不固定，需要根据坐标排序
-            box = np.array(sorted(box, key=lambda p: p[1]))  # 先按y排序
+            # 旋转每个点并平移到中心位置
+            tl = rot_matrix @ pt_tl + np.array([cx, cy])
+            tr = rot_matrix @ pt_tr + np.array([cx, cy])
+            br = rot_matrix @ pt_br + np.array([cx, cy])
+            bl = rot_matrix @ pt_bl + np.array([cx, cy])
             
-            # 上面两个点：按x排序得到左上和右上
-            top_points = sorted(box[:2], key=lambda p: p[0])
-            # 下面两个点：按x排序得到左下和右下
-            bottom_points = sorted(box[2:], key=lambda p: p[0])
+            # 步骤2: 根据坐标大小关系分出四个点的位置
+            # 逻辑：
+            # 1. x最小的两个点为左边的点，x最大的两个点为右边的点
+            # 2. 在四个点中，y小的为上面的点（左上、右上），y大的为下面的点（左下、右下）
             
-            # 重新组织为 [左上, 右上, 右下, 左下] 的顺序
+            points = [tl, tr, br, bl]
+            
+            # 按x坐标排序
+            points_sorted_x = sorted(points, key=lambda p: p[0])
+            
+            # 左边两个点（x值较小）
+            left_two = points_sorted_x[:2]
+            # 右边两个点（x值较大）
+            right_two = points_sorted_x[2:]
+            
+            # 在左边两个点中，按y排序
+            left_sorted = sorted(left_two, key=lambda p: p[1])
+            actual_tl = left_sorted[0]  # 左上（在左边且y小）
+            actual_bl = left_sorted[1]  # 左下（在左边且y大）
+            
+            # 在右边两个点中，按y排序
+            right_sorted = sorted(right_two, key=lambda p: p[1])
+            actual_tr = right_sorted[0]  # 右上（在右边且y小）
+            actual_br = right_sorted[1]  # 右下（在右边且y大）
+            
+            # 步骤3: 透视变换
+            # 源点：实际的四个角点（顺序：左上、右上、右下、左下）
             src_pts = np.array([
-                top_points[0],      # 左上
-                top_points[1],      # 右上
-                bottom_points[1],   # 右下
-                bottom_points[0]    # 左下
+                actual_tl,
+                actual_tr,
+                actual_br,
+                actual_bl
             ], dtype="float32")
             
-            # 目标矩形的四个顶点（左上, 右上, 右下, 左下）
+            # 目标点：标准矩形的四个角（顺序：左上、右上、右下、左下）
             dst_pts = np.array([
                 [0, 0],
                 [rect_w - 1, 0],
