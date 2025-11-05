@@ -213,8 +213,12 @@ class MinerUOCRProcessor:
                 logger.warning(f"提取旋转矩形失败: 矩形尺寸无效 width={rect_w}, height={rect_h}")
                 return None, False
             
-            # JSON中的角度方向和OpenCV相反，需要取反
-            angle_deg = -angle
+            angle_deg = np.degrees(angle)
+    
+             # 归一化角度到 -180 到 180 范围
+            angle_deg = angle_deg % 360
+            if angle_deg > 180:
+                angle_deg -= 360
             
             # 构造旋转矩形
             rect = ((cx, cy), (rect_w, rect_h), angle_deg)
