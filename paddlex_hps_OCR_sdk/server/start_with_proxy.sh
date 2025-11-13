@@ -71,7 +71,8 @@ echo "启动模型代理服务（监听端口: ${PROXY_HTTP_PORT}）..."
 export TRITON_HTTP_URL="http://localhost:${TRITON_INTERNAL_HTTP_PORT}"
 export TRITON_GRPC_URL="localhost:${TRITON_INTERNAL_GRPC_PORT}"
 export MODEL_NAME="${MODEL_NAME:-ocr}"
-export PROXY_PORT="${PROXY_PORT:-${PROXY_HTTP_PORT}}"
+# 确保代理服务监听在客户端使用的端口（8000）
+export PROXY_PORT="${PROXY_HTTP_PORT}"
 export IDLE_TIMEOUT="${IDLE_TIMEOUT:-300}"
 
 # 确保代理脚本可执行
