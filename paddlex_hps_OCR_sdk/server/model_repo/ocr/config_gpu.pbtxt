@@ -18,7 +18,7 @@ instance_group [
   {
       count: 3
       kind: KIND_GPU
-      gpus: [ 2 ]
+      gpus: [ 0 ]
   }
 ]
 

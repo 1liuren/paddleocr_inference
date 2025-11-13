@@ -25,7 +25,8 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: all
+              # count: all
+              device_ids: ['2']
               capabilities: [gpu]
     
     # 使用主机网络

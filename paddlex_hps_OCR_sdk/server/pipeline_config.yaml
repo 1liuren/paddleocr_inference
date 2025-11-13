@@ -43,3 +43,4 @@ SubModules:
     model_dir: null
     batch_size: 6
     score_thresh: 0.0
+
