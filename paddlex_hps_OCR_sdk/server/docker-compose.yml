@@ -11,9 +11,9 @@ services:
       # 代理服务配置（可选，默认值在 start_with_proxy.sh 中设置）
       # 代理服务监听在 8000 端口（客户端使用的端口）
       # Triton Server 使用内部端口 18000（不对外暴露）
-      - MODEL_NAME=ocr
-      # 空闲超时时间（秒），0表示不自动卸载模型
-      - IDLE_TIMEOUT=300
+      # - MODEL_NAME=ocr
+      # # 空闲超时时间（秒），0表示不自动卸载模型
+      # - IDLE_TIMEOUT=300
     
     volumes:
       # 挂载当前目录
@@ -24,9 +24,9 @@ services:
     working_dir: /app
     
     # 使用代理模式启动（动态显存占用）
-    command: /bin/bash start_with_proxy.sh
+    # command: /bin/bash start_with_proxy.sh
     # 或者使用原始模式（模型自动加载，始终占用显存）
-    # command: /bin/bash server.sh
+    command: /bin/bash server.sh
     # GPU 配置
     deploy:
       resources:

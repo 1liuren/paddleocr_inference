@@ -48,6 +48,6 @@ if [ -d shared_mods ]; then
     export PYTHONPATH="$(realpath shared_mods):${PYTHONPATH}"
 fi
 
-# exec tritonserver --model-repository="${MODEL_REPO_DIR}" --backend-config=python,shm-default-byte-size=104857600,shm-growth-byte-size=10485760 --log-info=1 --log-warning=1 --log-error=1 
+exec tritonserver --model-repository="${MODEL_REPO_DIR}" --backend-config=python,shm-default-byte-size=104857600,shm-growth-byte-size=10485760 --log-info=1 --log-warning=1 --log-error=1 
 
-exec tritonserver --model-repository="${MODEL_REPO_DIR}" --backend-config=python,shm-default-byte-size=104857600,shm-growth-byte-size=10485760 --log-info=1 --log-warning=1 --log-error=1 --model-control-mode=explicit --http-port=8000 --grpc-port=8001 --metrics-port=8002
+# exec tritonserver --model-repository="${MODEL_REPO_DIR}" --backend-config=python,shm-default-byte-size=104857600,shm-growth-byte-size=10485760 --log-info=1 --log-warning=1 --log-error=1 --model-control-mode=explicit --http-port=8000 --grpc-port=8001 --metrics-port=8002
