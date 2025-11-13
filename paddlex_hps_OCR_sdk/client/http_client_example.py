@@ -8,6 +8,46 @@ import json
 import base64
 import requests
 import time
+import pathlib
+
+
+def compact_json_dumps(obj, indent=4, level=0):
+    """
+    递归格式化JSON，列表内容在一行显示
+    适用于任何JSON数据结构
+    """
+    indent_str = ' ' * (indent * level)
+    next_indent_str = ' ' * (indent * (level + 1))
+    
+    if isinstance(obj, dict):
+        if not obj:
+            return '{}'
+        items = []
+        for key, value in obj.items():
+            key_str = json.dumps(key, ensure_ascii=False)
+            value_str = compact_json_dumps(value, indent, level + 1)
+            items.append(f'{next_indent_str}{key_str}: {value_str}')
+        return '{\n' + ',\n'.join(items) + f'\n{indent_str}}}'
+    
+    elif isinstance(obj, list):
+        if not obj:
+            return '[]'
+        # 检查是否为简单列表（数字、字符串等基本类型）
+        if all(isinstance(item, (int, float, str, bool, type(None))) for item in obj):
+            # 简单列表在一行显示
+            items_str = ', '.join(json.dumps(item, ensure_ascii=False) for item in obj)
+            return f'[{items_str}]'
+        else:
+            # 复杂列表（包含字典或列表）分行显示
+            items = []
+            for item in obj:
+                item_str = compact_json_dumps(item, indent, level + 1)
+                items.append(f'{next_indent_str}{item_str}')
+            return '[\n' + ',\n'.join(items) + f'\n{indent_str}]'
+    
+    else:
+        # 基本类型直接序列化
+        return json.dumps(obj, ensure_ascii=False)
 
 
 def ocr_with_local_file(server_url, image_path, visualize=False):
@@ -103,12 +143,24 @@ if __name__ == "__main__":
     
     # 示例2: 使用本地图片
     print("\n\n示例2: 使用本地图片")
-    LOCAL_IMAGE = r"D:\Desktop\ocr_test.png"
+    LOCAL_IMAGE = r"paddleocrvl\中文手写_00001.jpg"
     result = ocr_with_local_file(
         SERVER_URL,
         LOCAL_IMAGE,
         visualize=False
     )
+    image_name = pathlib.Path(LOCAL_IMAGE).stem
+    json_path = pathlib.Path(f"paddleocr_{image_name}.json")
+    
+    # 只保存关键数据
+    if result and "ocrResults" in result.get("result", {}):
+        pruned = result["result"]["ocrResults"][0].get("prunedResult", {})
+        key_data = {
+            "rec_texts": pruned.get("rec_texts", []),
+            "rec_scores": pruned.get("rec_scores", []),
+            "rec_polys": pruned.get("rec_polys", [])
+        }
+        json_path.write_text(compact_json_dumps(key_data))
     print(result)
     
     '''

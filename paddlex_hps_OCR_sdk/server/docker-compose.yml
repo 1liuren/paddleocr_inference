@@ -8,6 +8,13 @@ services:
     environment:
       - PADDLEX_HPS_DEVICE_TYPE=gpu
       - PADDLEX_HPS_USE_HPIP=1
+      # 代理服务配置（可选）
+      - TRITON_HTTP_URL=http://localhost:8000
+      - TRITON_GRPC_URL=localhost:8001
+      - MODEL_NAME=ocr
+      - PROXY_PORT=8003
+      # 空闲超时时间（秒），0表示不自动卸载模型
+      - IDLE_TIMEOUT=300
     
     volumes:
       # 挂载当前目录
@@ -17,8 +24,10 @@ services:
     
     working_dir: /app
     
-    command: /bin/bash server.sh
-      # command: tail -f /dev/null
+    # 使用代理模式启动（动态显存占用）
+    command: /bin/bash start_with_proxy.sh
+    # 或者使用原始模式（模型自动加载，始终占用显存）
+    # command: /bin/bash server.sh
     # GPU 配置
     deploy:
       resources:
