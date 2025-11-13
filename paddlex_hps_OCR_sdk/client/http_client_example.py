@@ -9,6 +9,7 @@ import base64
 import requests
 import time
 import pathlib
+import os
 
 
 def compact_json_dumps(obj, indent=4, level=0):

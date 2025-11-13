@@ -8,11 +8,10 @@ services:
     environment:
       - PADDLEX_HPS_DEVICE_TYPE=gpu
       - PADDLEX_HPS_USE_HPIP=1
-      # 代理服务配置（可选）
-      - TRITON_HTTP_URL=http://localhost:8000
-      - TRITON_GRPC_URL=localhost:8001
+      # 代理服务配置（可选，默认值在 start_with_proxy.sh 中设置）
+      # 代理服务监听在 8000 端口（客户端使用的端口）
+      # Triton Server 使用内部端口 18000（不对外暴露）
       - MODEL_NAME=ocr
-      - PROXY_PORT=8003
       # 空闲超时时间（秒），0表示不自动卸载模型
       - IDLE_TIMEOUT=300
     
