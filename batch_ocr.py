@@ -12,7 +12,7 @@ from tqdm import tqdm
 DEFAULT_API_URL = "http://10.10.50.55:8080/ocr"  # 原有方式
 DEFAULT_TRITON_URL = "http://10.10.50.55:8000"   # Triton Server方式
 INPUT_DIR = Path("OCR需求样例")
-MAX_WORKERS = 8  # 并发线程数，可根据服务器性能调整
+MAX_WORKERS = 20  # 并发线程数，可根据服务器性能调整
 
 # 用于线程安全的结果收集
 results_lock = Lock()
@@ -26,56 +26,66 @@ VERBOSE = False  # 是否显示详细日志
 
 def call_ocr_direct(file_data):
     """原有的直接调用方式"""
-    payload = {"file": file_data, "fileType": 1}
-    response = requests.post(API_URL, json=payload, timeout=60)
-    
-    if response.status_code != 200:
-        return None, f"HTTP {response.status_code}"
-    
-    return response.json()["result"], None
+    try:
+        payload = {"file": file_data, "fileType": 1}
+        response = requests.post(API_URL, json=payload, timeout=120)
+
+        if response.status_code != 200:
+            return None, f"HTTP {response.status_code}"
+
+        return response.json()["result"], None
+    except requests.exceptions.RequestException as e:
+        return None, f"网络请求错误: {str(e)}"
+    except Exception as e:
+        return None, f"未知错误: {str(e)}"
 
 
 def call_ocr_triton(file_data):
     """Triton Server调用方式"""
-    request_body = {
-        "inputs": [
-            {
-                "name": "input",
-                "shape": [1, 1],
-                "datatype": "BYTES",
-                "data": [
-                    json.dumps({
-                        "file": file_data,
-                        "fileType": 1,
-                        "visualize": False
-                    })
-                ]
-            }
-        ],
-        "outputs": [
-            {
-                "name": "output"
-            }
-        ]
-    }
-    
-    response = requests.post(
-        f"{API_URL}/v2/models/ocr/infer",
-        headers={"Content-Type": "application/json"},
-        json=request_body,
-        timeout=60
-    )
-    
-    if response.status_code != 200:
-        return None, f"HTTP {response.status_code}"
-    
-    result = response.json()
-    output_data = json.loads(result["outputs"][0]["data"][0])
-    
-    if output_data.get("errorCode") != 0:
-        return None, output_data.get("errorMsg", "Unknown error")
-    
-    return output_data["result"], None
+    try:
+        request_body = {
+            "inputs": [
+                {
+                    "name": "input",
+                    "shape": [1, 1],
+                    "datatype": "BYTES",
+                    "data": [
+                        json.dumps({
+                            "file": file_data,
+                            "fileType": 1,
+                            "visualize": False
+                        })
+                    ]
+                }
+            ],
+            "outputs": [
+                {
+                    "name": "output"
+                }
+            ]
+        }
+
+        response = requests.post(
+            f"{API_URL}/v2/models/ocr/infer",
+            headers={"Content-Type": "application/json"},
+            json=request_body,
+            timeout=300
+        )
+
+        if response.status_code != 200:
+            return None, f"HTTP {response.status_code}"
+
+        result = response.json()
+        output_data = json.loads(result["outputs"][0]["data"][0])
+
+        if output_data.get("errorCode") != 0:
+            return None, output_data.get("errorMsg", "Unknown error")
+
+        return output_data["result"], None
+    except requests.exceptions.RequestException as e:
+        return None, f"网络请求错误: {str(e)}"
+    except Exception as e:
+        return None, f"未知错误: {str(e)}"
 
 
 def get_image_category(image_path):
@@ -147,12 +157,84 @@ def collect_image_files(root_dir):
     """递归收集所有图片文件"""
     image_extensions = {".jpg", ".jpeg", ".png", ".bmp"}
     image_files = []
-    
+
     for path in Path(root_dir).rglob("*"):
         if path.is_file() and path.suffix.lower() in image_extensions:
             image_files.append(path)
-    
+
     return image_files
+
+
+def load_existing_results(output_json_path):
+    """读取已有的OCR结果文件"""
+    if not output_json_path.exists():
+        return []
+
+    try:
+        with open(output_json_path, 'r', encoding='utf-8') as f:
+            content = f.read().strip()
+            if not content:
+                return []
+            # 移除外层的[]并按行分割
+            content = content[1:-1] if content.startswith('[') and content.endswith(']') else content
+            if not content.strip():
+                return []
+
+            # 按},\n{分割每个对象
+            items = []
+            parts = content.split('},\n  {')
+            for i, part in enumerate(parts):
+                if i == 0:
+                    part = part + '}'
+                elif i == len(parts) - 1:
+                    part = '{' + part
+                else:
+                    part = '{' + part + '}'
+
+                try:
+                    item = json.loads(part)
+                    items.append(item)
+                except json.JSONDecodeError as e:
+                    print(f"⚠️  解析现有结果时出错: {e}")
+                    continue
+
+            return items
+    except Exception as e:
+        print(f"⚠️  读取现有结果文件失败: {e}")
+        return []
+
+
+def get_processed_image_paths(existing_results):
+    """从现有结果中提取已处理的图片路径（排除空结果）"""
+    processed_paths = set()
+    empty_results = []
+
+    for result in existing_results:
+        image_path = result.get('image_path')
+        if image_path:
+            # 检查是否为空结果（所有关键字段都是空数组）
+            rec_boxes = result.get('rec_boxes', [])
+            rec_texts = result.get('rec_texts', [])
+            rec_scores = result.get('rec_scores', [])
+            rec_polys = result.get('rec_polys', [])
+
+            is_empty = (
+                len(rec_boxes) == 0 and
+                len(rec_texts) == 0 and
+                len(rec_scores) == 0 and
+                len(rec_polys) == 0
+            )
+
+            if is_empty:
+                empty_results.append(image_path)
+                print(f"🔄 发现空结果，将重新处理: {Path(image_path).name}")
+            else:
+                processed_paths.add(image_path)
+
+    if empty_results:
+        print(f"📊 发现 {len(empty_results)} 个空结果，将重新处理")
+
+    return processed_paths
 
 
 def main():
@@ -219,9 +301,15 @@ def main():
         action="store_true",
         help="显示详细的处理日志"
     )
+    parser.add_argument(
+        "--force",
+        "-f",
+        action="store_true",
+        help="强制重新处理所有图片，忽略已有的结果文件"
+    )
     
     args = parser.parse_args()
-    
+
     # 设置全局变量
     API_MODE = args.mode
     VERBOSE = args.verbose
@@ -248,9 +336,30 @@ def main():
     print(f"🔍 正在扫描目录: {input_dir}")
     image_files = collect_image_files(input_dir)
     print(f"📊 找到 {len(image_files)} 张图片")
-    
+
+    # 读取现有结果并过滤已处理的图片
+    existing_results = []
+    processed_paths = set()
+
+    if not args.force:
+        print(f"📂 读取现有结果文件: {output_json}")
+        existing_results = load_existing_results(output_json)
+        processed_paths = get_processed_image_paths(existing_results)
+
+        print(f"📊 现有结果: {len(existing_results)} 个, 已处理图片: {len(processed_paths)} 张")
+
+        # 过滤掉已处理的图片
+        original_count = len(image_files)
+        image_files = [img for img in image_files if str(img) not in processed_paths]
+        skipped_count = original_count - len(image_files)
+
+        print(f"📊 跳过已处理: {skipped_count} 张, 待处理: {len(image_files)} 张")
+    else:
+        print(f"🔄 强制重新处理模式: 将重新处理所有图片")
+        skipped_count = 0
+
     if not image_files:
-        print("⚠️  没有找到图片文件")
+        print("✅ 所有图片已处理完成")
         return
     
     print(f"🚀 开始处理...\n")
@@ -287,6 +396,32 @@ def main():
     
     total_time = time.time() - start_time
     
+    # 合并新旧结果（过滤掉空结果）
+    # 过滤掉空结果（所有关键字段都是空数组的结果）
+    valid_existing_results = []
+    empty_existing_count = 0
+
+    for result in existing_results:
+        rec_boxes = result.get('rec_boxes', [])
+        rec_texts = result.get('rec_texts', [])
+        rec_scores = result.get('rec_scores', [])
+        rec_polys = result.get('rec_polys', [])
+
+        is_empty = (
+            len(rec_boxes) == 0 and
+            len(rec_texts) == 0 and
+            len(rec_scores) == 0 and
+            len(rec_polys) == 0
+        )
+
+        if is_empty:
+            empty_existing_count += 1
+        else:
+            valid_existing_results.append(result)
+
+    combined_results = valid_existing_results + all_results
+    print(f"📊 合并结果: {len(valid_existing_results)} 个有效现有 + {len(all_results)} 个新增 + {empty_existing_count} 个空结果被替换 = {len(combined_results)} 个总计")
+
     # 保存汇总结果（优化格式）
     def format_ocr_result(data):
         """将OCR结果格式化为更易读的JSON"""
@@ -297,12 +432,12 @@ def main():
             rec_texts_str = json.dumps(item["rec_texts"], ensure_ascii=False)
             rec_scores_str = json.dumps(item["rec_scores"], ensure_ascii=False)
             rec_polys_str = json.dumps(item["rec_polys"], ensure_ascii=False)
-            
+
             # 路径也需要用json.dumps处理以正确转义反斜杠
             image_path_str = json.dumps(item['image_path'], ensure_ascii=False)
             category_str = json.dumps(item['category'], ensure_ascii=False)
             ocr_image_path_str = json.dumps(item.get('ocr_image_path'), ensure_ascii=False)
-            
+
             formatted_item = f'''  {{
     "image_path": {image_path_str},
     "category": {category_str},
@@ -314,23 +449,28 @@ def main():
     "rec_polys": {rec_polys_str}
   }}'''
             formatted_items.append(formatted_item)
-        
+
         return "[\n" + ",\n".join(formatted_items) + "\n]"
-    
+
     with open(output_json, "w", encoding="utf-8") as f:
-        f.write(format_ocr_result(all_results))
+        f.write(format_ocr_result(combined_results))
     
     # 显示汇总信息
     print(f"\n{'='*60}")
     print(f"✨ 处理完成!")
     print(f"{'='*60}")
     print(f"📊 统计信息:")
-    print(f"  - 总图片数: {len(image_files)} 张")
-    print(f"  - 成功处理: {success_count} 张")
-    print(f"  - 失败数量: {fail_count} 张")
-    print(f"  - OCR结果: {len(all_results)} 个")
-    print(f"  - 总耗时: {total_time:.2f} 秒")
-    print(f"  - 平均速度: {len(image_files)/total_time:.2f} 张/秒")
+    print(f"  - 本次处理图片数: {len(image_files)} 张")
+    print(f"  - 跳过已处理图片: {skipped_count} 张")
+    print(f"  - 本次成功处理: {success_count} 张")
+    print(f"  - 本次失败数量: {fail_count} 张")
+    print(f"  - 本次OCR结果: {len(all_results)} 个")
+    print(f"  - 总OCR结果: {len(combined_results)} 个")
+    if not args.force and empty_existing_count > 0:
+        print(f"  - 替换空结果: {empty_existing_count} 个")
+    print(f"  - 本次总耗时: {total_time:.2f} 秒")
+    if len(image_files) > 0:
+        print(f"  - 本次平均速度: {len(image_files)/total_time:.2f} 张/秒")
     print(f"💾 结果已保存到: {output_json}")
     print(f"{'='*60}")
 
